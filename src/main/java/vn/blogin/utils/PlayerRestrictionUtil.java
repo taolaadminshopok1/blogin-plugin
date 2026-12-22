@@ -1,90 +1,47 @@
 package vn.blogin.utils;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.title.Title;
 import org.bukkit.entity.Player;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import vn.blogin.Blogin;
 
+import java.time.Duration;
+
 /**
- * Tien ich ap dung / go bo cac hieu ung chan nguoi choi chua dang nhap.
- *
- * <p><b>Luu y quan trong:</b> hieu ung duoc tra ve <b>lazy</b> (giai lai thuoc tinh
- * moi lan goi) thay vi giu trong static final. Ly do: {@link PotionEffectType} tren
- * Paper 1.20.5+ can {@code RegistryAccess} de khoi tao static - neu goi qua
- * {@code Enum.valueOf} hay field {@code static final} o thoi diem class load ma
- * registry chua san sang, gia tri se la {@code null} <b>vinh vien</b> va hieu ung
- * "lam cham" / "nhay cao" se khong bao gio hoat dong.</p>
+ * Áp dụng/gỡ bỏ trạng thái khoá tạm trước đăng nhập và gửi Title/ActionBar nhẹ nhàng.
  */
 public final class PlayerRestrictionUtil {
-
     private PlayerRestrictionUtil() { }
 
-    /**
-     * Tra ve hieu ung tang toc do nhay, hoac {@code null} neu phien ban hien tai
-     * khong co hang so tuong ung.
-     */
-    public static PotionEffectType jumpEffect() {
-        return Compat.effectType("JUMP_BOOST", "JUMP");
-    }
-
-    /**
-     * Tra ve hieu ung lam cham, hoac {@code null} neu phien ban hien tai
-     * khong co hang so tuong ung.
-     */
-    public static PotionEffectType slowEffect() {
-        return Compat.effectType("SLOWNESS", "SLOW");
-    }
-
-    /**
-     * Ap day hieu ung chan cho nguoi choi chua dang nhap (mù, chậm, nhảy cao).
-     */
-    public static void apply(Blogin plugin, Player player) {
+    public static void applyPreAuth(Blogin plugin, Player player) {
         if (player == null) return;
-
-        if (plugin.getConfig().getBoolean("hieu-ung.blindness", true)) {
-            player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS,
-                    Integer.MAX_VALUE, 0, false, false));
+        if (plugin.getAuthConfig().blindnessEffect()) {
+            player.addPotionEffect(new PotionEffect(
+                    PotionEffectType.BLINDNESS, Integer.MAX_VALUE, 0, false, false, false));
         }
-
-        if (plugin.getConfig().getBoolean("hieu-ung.slow", true)) {
-            int level = plugin.getConfig().getInt("hieu-ung.slow-level", 5);
-            PotionEffectType slow = slowEffect();
-            if (slow != null) {
-                player.addPotionEffect(new PotionEffect(slow,
-                        Integer.MAX_VALUE, level, false, false));
-            }
-        }
-
-        if (plugin.getConfig().getBoolean("hieu-ung.jump-boost", true)) {
-            int level = plugin.getConfig().getInt("hieu-ung.jump-boost-level", 128);
-            PotionEffectType jump = jumpEffect();
-            if (jump != null) {
-                player.addPotionEffect(new PotionEffect(jump,
-                        Integer.MAX_VALUE, level, false, false));
-            }
-        }
+        hideFromOthers(plugin, player);
     }
 
-    /**
-     * Go bo tat ca hieu ung do plugin ap dat.
-     */
+    public static void release(Blogin plugin, Player player) {
+        if (player == null) return;
+        clearEffects(player);
+        showToOthers(plugin, player);
+        clearTitle(plugin, player);
+    }
+
     public static void clearEffects(Player player) {
         if (player == null) return;
-        player.removePotionEffect(PotionEffectType.BLINDNESS);
-
-        PotionEffectType slow = slowEffect();
-        if (slow != null) player.removePotionEffect(slow);
-
-        PotionEffectType jump = jumpEffect();
-        if (jump != null) player.removePotionEffect(jump);
-
-        player.setWalkSpeed(0.2f);
-        player.setFlySpeed(0.1f);
+        try {
+            player.removePotionEffect(PotionEffectType.BLINDNESS);
+            PotionEffectType slow = Compat.effectType("SLOWNESS", "SLOW");
+            if (slow != null) player.removePotionEffect(slow);
+            PotionEffectType jump = Compat.effectType("JUMP_BOOST", "JUMP");
+            if (jump != null) player.removePotionEffect(jump);
+        } catch (RuntimeException | LinkageError ignored) { }
     }
 
-    /**
-     * An nguoi choi khoi cam xa cua nguoi choi khac.
-     */
     public static void hideFromOthers(Blogin plugin, Player player) {
         if (player == null) return;
         for (Player other : player.getServer().getOnlinePlayers()) {
@@ -95,9 +52,6 @@ public final class PlayerRestrictionUtil {
         }
     }
 
-    /**
-     * Hien lai nguoi choi cho nguoi choi khac.
-     */
     public static void showToOthers(Blogin plugin, Player player) {
         if (player == null) return;
         for (Player other : player.getServer().getOnlinePlayers()) {
@@ -108,11 +62,27 @@ public final class PlayerRestrictionUtil {
         }
     }
 
-    /**
-     * Go chan hoan toan cho nguoi choi vua dang nhap thanh cong.
-     */
-    public static void release(Blogin plugin, Player player) {
-        clearEffects(player);
-        showToOthers(plugin, player);
+    public static void showTitle(Blogin plugin, Player player, String title, String subtitle,
+                                 int fadeInTicks, int stayTicks, int fadeOutTicks) {
+        if (player == null || !plugin.getAuthConfig().uiTitle()) return;
+        Title.Times times = Title.Times.times(
+                Duration.ofMillis(fadeInTicks * 50L),
+                Duration.ofMillis(stayTicks * 50L),
+                Duration.ofMillis(fadeOutTicks * 50L)
+        );
+        player.showTitle(Title.title(ChatUtil.parse(title), ChatUtil.parse(subtitle), times));
+    }
+
+    public static void clearTitle(Blogin plugin, Player player) {
+        if (player == null || !plugin.getAuthConfig().uiTitle()) return;
+        try {
+            player.clearTitle();
+        } catch (RuntimeException ignored) { }
+    }
+
+    public static void sendActionBar(Blogin plugin, Player player, String text) {
+        if (player == null || text == null || !plugin.getAuthConfig().uiActionBar()) return;
+        Component comp = ChatUtil.parse(text);
+        player.sendActionBar(comp);
     }
 }

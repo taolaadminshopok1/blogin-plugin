@@ -1,214 +1,202 @@
 package vn.blogin.managers;
-import vn.blogin.Blogin;
+
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+
+/**
+ * Quản lý phiên tạm trong RAM (thread-safe, không giữ mật khẩu plaintext, dọn sạch khi quit).
+ */
 public class SessionManager {
-    private final Blogin plugin;
+    private static final long PENDING_2FA_TTL_MS = 5 * 60_000L;
+
+    private final IntSupplier timeoutSecondsSupplier;
+    private final LongSupplier cooldownMsSupplier;
     private final Map<UUID, SessionData> sessions = new ConcurrentHashMap<>();
-    public static class SessionData {
-        public boolean authenticated = false;
-        public boolean registering = false;
-        public String pendingCaptcha = null;
-        public String captchaAnswer = null;
-        public String ip = null;
-        public String passwordConfirm = null;
-        public long loginStartTime = 0;
-        public int remainingTime = 0;
-        public boolean awaiting2FA = false;
-        public String totpPendingSecret = null;
-        public int failedAttempts = 0;
-        public boolean captchaPassed = false;
-        public long lastActivity = 0;
-        public String guiPassword = null;
-        public String guiTotp = null;
-        public String awaitingChatInput = null;
-        public boolean reminded2FA = false;
+
+    public static final class SessionData {
+        private volatile boolean authenticated;
+        private volatile boolean registered;
+        private volatile boolean awaiting2FA;
+        private volatile boolean reminded2FA;
+        private volatile boolean inFlight;
+        private volatile String ip;
+        private volatile String pendingTotpSecret;
+        private volatile long pendingTotpExpiry;
+        private volatile int remainingTime;
+        private volatile long lastAttemptAt;
+
+        public boolean isAuthenticated() { return authenticated; }
+        public boolean isRegistered() { return registered; }
+        public boolean isAwaiting2FA() { return awaiting2FA; }
+        public boolean isReminded2FA() { return reminded2FA; }
+        public boolean isInFlight() { return inFlight; }
+        public String getIp() { return ip; }
+        public int getRemainingTime() { return remainingTime; }
     }
-    public SessionManager(Blogin plugin) {
-        this.plugin = plugin;
+
+    public SessionManager(IntSupplier timeoutSecondsSupplier, LongSupplier cooldownMsSupplier) {
+        this.timeoutSecondsSupplier = timeoutSecondsSupplier;
+        this.cooldownMsSupplier = cooldownMsSupplier;
     }
+
     public SessionData createSession(UUID uuid, String ip) {
         SessionData data = new SessionData();
         data.ip = ip;
-        data.loginStartTime = System.currentTimeMillis();
-        data.lastActivity = data.loginStartTime;
-        data.remainingTime = plugin.getConfig().getInt("thoi-gian-dang-nhap", 60);
+        data.remainingTime = Math.max(0, timeoutSecondsSupplier.getAsInt());
         sessions.put(uuid, data);
         return data;
     }
+
     public SessionData get(UUID uuid) {
+        return sessions.get(uuid);
+    }
+
+    public SessionData getOrCreate(UUID uuid, String ip) {
         return sessions.computeIfAbsent(uuid, k -> {
             SessionData d = new SessionData();
-            d.remainingTime = plugin.getConfig().getInt("thoi-gian-dang-nhap", 60);
-            d.loginStartTime = System.currentTimeMillis();
-            d.lastActivity = d.loginStartTime;
+            d.ip = ip;
+            d.remainingTime = Math.max(0, timeoutSecondsSupplier.getAsInt());
             return d;
         });
     }
+
     public boolean isAuthenticated(UUID uuid) {
         SessionData d = sessions.get(uuid);
         return d != null && d.authenticated;
     }
-    public boolean isRegistering(UUID uuid) {
+
+    public void setRegistered(UUID uuid, boolean registered) {
         SessionData d = sessions.get(uuid);
-        return d != null && d.registering;
+        if (d != null) d.registered = registered;
     }
+
+    public boolean isRegistered(UUID uuid) {
+        SessionData d = sessions.get(uuid);
+        return d != null && d.registered;
+    }
+
     public void markAuthenticated(UUID uuid) {
-        SessionData d = get(uuid);
+        SessionData d = sessions.computeIfAbsent(uuid, k -> new SessionData());
         d.authenticated = true;
-        d.registering = false;
-        d.pendingCaptcha = null;
-        d.captchaAnswer = null;
-        d.passwordConfirm = null;
+        d.registered = true;
         d.awaiting2FA = false;
-        d.failedAttempts = 0;
-        d.captchaPassed = true;
-        // Xoa mat khau / ma 2FA da nhap tam de khong giu plaintext trong RAM
-        // sau khi dang nhap thanh cong.
-        d.guiPassword = null;
-        d.guiTotp = null;
-        d.awaitingChatInput = null;
+        d.inFlight = false;
+        d.pendingTotpSecret = null;
+        d.pendingTotpExpiry = 0L;
     }
-    public void logout(UUID uuid) {
-        sessions.remove(uuid);
-    }
-    public void setPendingCaptcha(UUID uuid, String captcha, String answer) {
-        SessionData d = get(uuid);
-        d.pendingCaptcha = captcha;
-        d.captchaAnswer = answer;
-        d.captchaPassed = false;
-    }
-    public String getPendingCaptcha(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.pendingCaptcha;
-    }
-    public boolean verifyCaptcha(UUID uuid, String userInput) {
-        SessionData d = sessions.get(uuid);
-        if (d == null || d.captchaAnswer == null) return true;
-        boolean ok = d.captchaAnswer.equalsIgnoreCase(userInput);
-        if (ok) {
-            d.pendingCaptcha = null;
-            d.captchaAnswer = null;
-            d.captchaPassed = true;
-        }
-        return ok;
-    }
-    public boolean isCaptchaPassed(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d != null && d.captchaPassed;
-    }
-    public void setPasswordConfirm(UUID uuid, String pwd) {
-        get(uuid).passwordConfirm = pwd;
-    }
-    public String getPasswordConfirm(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.passwordConfirm;
-    }
-    public void clearPasswordConfirm(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        if (d != null) d.passwordConfirm = null;
-    }
-    public void setRegistering(UUID uuid, boolean reg) {
-        get(uuid).registering = reg;
-    }
+
     public void setAwaiting2FA(UUID uuid, boolean awaiting) {
-        get(uuid).awaiting2FA = awaiting;
+        SessionData d = sessions.get(uuid);
+        if (d != null) d.awaiting2FA = awaiting;
     }
+
     public boolean isAwaiting2FA(UUID uuid) {
         SessionData d = sessions.get(uuid);
         return d != null && d.awaiting2FA;
     }
-    public void setTotpPendingSecret(UUID uuid, String secret) {
-        get(uuid).totpPendingSecret = secret;
-    }
-    public String getTotpPendingSecret(UUID uuid) {
+
+    public boolean markReminded2FA(UUID uuid) {
         SessionData d = sessions.get(uuid);
-        return d == null ? null : d.totpPendingSecret;
+        if (d == null || d.reminded2FA) return false;
+        d.reminded2FA = true;
+        return true;
     }
-    public void incrementFailedAttempts(UUID uuid) {
-        SessionData d = get(uuid);
-        d.failedAttempts++;
+
+    /** Chặn gửi đồng thời nhiều tác vụ BCrypt/DB từ cùng 1 UUID và áp cooldown chống spam. */
+    public boolean tryBeginAttempt(UUID uuid, long nowMs) {
+        SessionData d = sessions.computeIfAbsent(uuid, k -> new SessionData());
+        synchronized (d) {
+            if (d.inFlight) return false;
+            long cooldown = Math.max(0L, cooldownMsSupplier.getAsLong());
+            if (cooldown > 0 && nowMs - d.lastAttemptAt < cooldown) {
+                return false;
+            }
+            d.inFlight = true;
+            d.lastAttemptAt = nowMs;
+            return true;
+        }
     }
-    public int getFailedAttempts(UUID uuid) {
+
+    public void endAttempt(UUID uuid) {
         SessionData d = sessions.get(uuid);
-        return d == null ? 0 : d.failedAttempts;
+        if (d != null) {
+            synchronized (d) {
+                d.inFlight = false;
+            }
+        }
     }
-    public void tickTimeout(UUID uuid) {
+
+    public void setPendingTotpSecret(UUID uuid, String secret) {
         SessionData d = sessions.get(uuid);
         if (d == null) return;
-        if (d.remainingTime > 0) d.remainingTime--;
-        d.lastActivity = System.currentTimeMillis();
+        d.pendingTotpSecret = secret;
+        d.pendingTotpExpiry = secret == null ? 0L : System.currentTimeMillis() + PENDING_2FA_TTL_MS;
     }
+
+    public String getPendingTotpSecret(UUID uuid) {
+        SessionData d = sessions.get(uuid);
+        if (d == null || d.pendingTotpSecret == null) return null;
+        if (System.currentTimeMillis() > d.pendingTotpExpiry) {
+            d.pendingTotpSecret = null;
+            d.pendingTotpExpiry = 0L;
+            return null;
+        }
+        return d.pendingTotpSecret;
+    }
+
+    public boolean hasPendingTotpSecret(UUID uuid) {
+        return getPendingTotpSecret(uuid) != null;
+    }
+
+    public void tickTimeout(UUID uuid) {
+        SessionData d = sessions.get(uuid);
+        if (d != null && !d.authenticated && d.remainingTime > 0) {
+            d.remainingTime--;
+        }
+    }
+
     public int getRemainingTime(UUID uuid) {
         SessionData d = sessions.get(uuid);
         return d == null ? 0 : d.remainingTime;
     }
-    public String getIp(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.ip;
-    }
-    public void updateIp(UUID uuid, String ip) {
-        SessionData d = sessions.get(uuid);
-        if (d != null) d.ip = ip;
-    }
+
     public void resetTimeout(UUID uuid) {
         SessionData d = sessions.get(uuid);
         if (d != null) {
-            d.remainingTime = plugin.getConfig().getInt("thoi-gian-dang-nhap", 60);
-            d.loginStartTime = System.currentTimeMillis();
-            d.lastActivity = d.loginStartTime;
+            d.remainingTime = Math.max(0, timeoutSecondsSupplier.getAsInt());
         }
     }
-    public void cleanup(UUID uuid) {
-        sessions.remove(uuid);
-    }
-    public void setGuiPassword(UUID uuid, String password) {
-        get(uuid).guiPassword = password;
-    }
-    public String getGuiPassword(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.guiPassword;
-    }
-    public void setGuiTotp(UUID uuid, String totp) {
-        get(uuid).guiTotp = totp;
-    }
-    public String getGuiTotp(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.guiTotp;
-    }
-    public void setAwaitingChatInput(UUID uuid, String type) {
-        get(uuid).awaitingChatInput = type;
-    }
-    public String getAwaitingChatInput(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        return d == null ? null : d.awaitingChatInput;
-    }
-    /**
-     * Xoa trang thai "dang cho nhap trong chat" (sau khi nhan xong hoac huy).
-     */
-    public void clearAwaitingChatInput(UUID uuid) {
-        SessionData d = sessions.get(uuid);
-        if (d != null) d.awaitingChatInput = null;
-    }
+
     public int countActiveByIp(String ip) {
+        if (ip == null || ip.isEmpty()) return 0;
         int count = 0;
         for (SessionData d : sessions.values()) {
             if (ip.equals(d.ip)) count++;
         }
         return count;
     }
-    public Map<UUID, SessionData> getAll() {
-        return sessions;
+
+    public void cleanup(UUID uuid) {
+        if (uuid != null) sessions.remove(uuid);
     }
-    public int cleanupOrphanSessions(java.util.function.Predicate<UUID> isOnline) {
+
+    public int cleanupOrphanSessions(Predicate<UUID> isOnline) {
         int removed = 0;
-        for (UUID uuid : new java.util.ArrayList<>(sessions.keySet())) {
+        for (UUID uuid : new ArrayList<>(sessions.keySet())) {
             if (!isOnline.test(uuid)) {
                 sessions.remove(uuid);
                 removed++;
             }
         }
         return removed;
+    }
+
+    public int size() {
+        return sessions.size();
     }
 }
