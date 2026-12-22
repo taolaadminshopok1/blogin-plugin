@@ -57,8 +57,8 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Build
-        run: mvn -B clean package -DskipTests
+      - name: Build & Test
+        run: mvn -B clean test package
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -68,43 +68,36 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## 🛡️ Blogin ${{ github.ref_name }}
+            ## 🛡️ Blogin ${{ github.ref_name }} — Cài là chạy, Vào là chơi, Bảo mật chạy ngầm
 
-            > Plugin đăng nhập/đăng ký cho Minecraft — GUI đồ hoạ, bảo mật cao cấp, 2FA, Captcha, hỗ trợ **10 ngôn ngữ**.
+            > Plugin xác thực tối giản, bảo mật ngầm, 100% async cho Paper / Purpur / Spigot **1.20.1 → 1.21.11 → 26.x**.
 
             ### 📥 Tải xuống
             | File | Dùng cho |
             |------|----------|
-            | `Blogin-${{ github.ref_name }}.jar` | Paper / Spigot **1.20.1 → 1.21.11 → 26.x** |
+            | `Blogin-4.0.0.jar` | Paper / Purpur / Spigot **1.20.1 → 1.21.11 → 26.x** (Java 17+) |
 
-            > 💡 JAR này được build từ `paper-api 1.20.1` (bytecode Java 17) nên **một file chạy được trên mọi phiên bản**.
+            > 💡 JAR được build từ `paper-api 1.20.1` (bytecode Java 17) nên một file chạy được trên nhiều phiên bản.
 
-            ### 🌍 Ngôn ngữ hỗ trợ
-            🇻🇳 Tiếng Việt · 🇬🇧 English · 🇨🇳 简体中文 · 🇪🇸 Español · 🇫🇷 Français · 🇩🇪 Deutsch · 🇯🇵 日本語 · 🇰🇷 한국어 · 🇷🇺 Русский · 🇵🇹 Português
+            ### ✨ Điểm mới & tối ưu
+            - ⚡ **Đăng nhập / Đăng ký siêu gọn:** hỗ trợ `/l`, `/reg`; mặc định đăng ký 1 mật khẩu (`auth.require-confirm-password: false`).
+            - 🔄 **Session Auto-Login theo IP:** tự nhớ phiên 30 phút (có hết hạn, tự thu hồi khi `/logout` hoặc reset mật khẩu).
+            - 🔐 **2FA/TOTP gọn nhẹ:** mặc định tự nguyện (tùy chọn nhắc nhóm `blogin.staff` / `blogin.admin`), 2 bước `/2fa on` (click copy secret) → `/2fa <6_số>`, nhớ IP tin cậy 7 ngày (`/2fa forget` để xoá).
+            - 💬 **Giao diện sạch, không spam:** 1 dòng chat gọn + Title/ActionBar nhẹ nhàng; tự bù key ngôn ngữ còn thiếu từ JAR mà không ghi đè chỉnh sửa của admin.
+            - 🧩 **Zero-Config & Admin:** rút gọn `config.yml` (353 → 81 dòng), chạy SQLite WAL ngay khi thả JAR; `/blogin` đầy đủ Tab-Completion và sửa lỗi `/blogin lang <mã>`.
 
-            ### ⚡ Tính năng
-            - 🖥️ GUI đăng nhập đồ hoạ (đầu người chơi + glint, ô captcha, thanh độ mạnh mật khẩu)
-            - 🔐 BCrypt + tự re-hash khi nâng cost factor
-            - 🛡️ 2FA (TOTP RFC 6238) — secret mã hoá **AES-GCM**
-            - 🤖 Captcha chống bot đăng ký hàng loạt
-            - 🚫 Chống brute-force (khoá theo tài khoản / IP / cả hai)
-            - 🌍 Đa ngôn ngữ tự động theo client + `/blogin language <mã>`
-            - ⚡ Toàn bộ truy vấn DB chạy bất đồng bộ → không block TPS
-            - 🎆 Hệ thống welcome: 12 loại particle, title typewriter, bossbar gradient, pháo hoa
-            - 📦 SQLite / MySQL / MariaDB
-            - 🔌 Tích hợp PlaceholderAPI (13 placeholder)
+            ### 🔒 Bảo mật & hiệu năng
+            - 🛡️ Hợp nhất khoá trước đăng nhập trong `AuthProtectionListener` (chặn di chuyển XYZ, teleport, chat, lệnh ngoài whitelist, tương tác/container, sát thương, đói/ngạt, quái target).
+            - 🎒 Ẩn túi đồ an toàn với backup DB trước khi xoá và chống dupe khi crash (`InventoryVaultManager`).
+            - 🚫 Chống giả mạo trùng tên khác hoa/thường trên server offline-mode; chống spam lệnh (`inFlight` + cooldown 500ms); kiểm soát giới hạn 72 byte UTF-8 cho BCrypt.
+            - ⚡ 100% thao tác DB/BCrypt chạy async; `BloginPlaceholder` chỉ đọc cache RAM; dọn sạch dữ liệu tạm khi thoát.
+            - 🧹 Cắt bỏ bloat: `LoginGui`, `Captcha`, gói `welcome/`, `PasswordStrength`, `AuthenticatedListener`, `SelfTest`, `CompatProbe`.
 
-            ### 📋 Yêu cầu
-            - **Java 17+**
-            - **Paper** hoặc **Spigot 1.20.1 - 1.21.11** (Paper 26.x dùng JDK 25)
-
-            ### 🔧 Cài đặt
-            1. Copy file `.jar` vào thư mục `plugins/`
-            2. Khởi động server → file `plugins/Blogin/config.yml` được tạo tự động
-            3. Tuỳ chỉnh ngôn ngữ mặc định: `ngon-ngu: "vi"`
-
-            > ⚠️ **Quan trọng:** File `plugins/Blogin/secret.key` là khoá mã hoá 2FA — **KHÔNG được chia sẻ hoặc xoá**.
+            ### ✅ Kiểm thử & nâng cấp
+            - 15 JUnit 5 tests (pass 15/15 trên SQLite thật).
+            - **Lưu ý nâng cấp từ v3.x:** sao lưu/xoá `plugins/Blogin/config.yml` cũ để plugin sinh bản v4 sạch (`blogin.db` và `secret.key` cũ giữ nguyên).
+            - ⚠️ Không chia sẻ hoặc xoá `plugins/Blogin/secret.key` (khoá mã hoá 2FA).
 
             ---
-            📖 [Xem tài liệu đầy đủ](https://github.com/taolaadminshopok1/blogin-plugin#readme) ·
+            📖 [Xem repository](https://github.com/taolaadminshopok1/blogin-plugin) ·
             🐛 [Báo lỗi](https://github.com/taolaadminshopok1/blogin-plugin/issues)
